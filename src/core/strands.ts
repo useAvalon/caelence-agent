@@ -169,6 +169,30 @@ function wrapModelAsProvider(
 	};
 }
 
+/**
+ * OpenRouter provider routing: which hosts may serve a model, and in what order.
+ * Sent as the request's `provider` field. See
+ * https://openrouter.ai/docs/guides/routing/provider-selection
+ */
+export interface OpenRouterProviderRouting {
+	/** Hosts to try first, in this order (provider slugs such as `"together"`). */
+	order?: string[];
+	/** Whether other hosts may serve the request when the listed ones cannot. Defaults to true. */
+	allow_fallbacks?: boolean;
+	/** Only these hosts. */
+	only?: string[];
+	/** Never these hosts. */
+	ignore?: string[];
+	/** Rank hosts by price, throughput or latency instead of OpenRouter's default balancing. */
+	sort?: "price" | "throughput" | "latency";
+	/** Only hosts that support every parameter in the request. */
+	require_parameters?: boolean;
+	/** `"deny"` keeps prompts away from hosts that may store or train on them. */
+	data_collection?: "allow" | "deny";
+	/** Only hosts serving these quantizations (`"fp8"`, `"bf16"`, …). */
+	quantizations?: string[];
+}
+
 export function constructOpenRouterProvider(options: {
 	apiKey: string;
 	model: string;
@@ -179,6 +203,12 @@ export function constructOpenRouterProvider(options: {
 	sessionId?: () => string | undefined;
 	/** `X-Title` sent to OpenRouter, so usage can be told apart by purpose. Defaults to the product name. */
 	title?: string;
+	/**
+	 * Which hosts serve this model. Pinning a short ordered list keeps the steps of
+	 * one turn on the same host (and its prompt cache) and avoids slow hosts that
+	 * OpenRouter's price-weighted default can pick.
+	 */
+	provider?: OpenRouterProviderRouting;
 }): MainModelProvider {
 	if (!options.apiKey.trim()) {
 		return {
@@ -203,6 +233,7 @@ export function constructOpenRouterProvider(options: {
 				effort: options.reasoningEffort ?? DEFAULT_REASONING_EFFORT,
 				exclude: false,
 			},
+			...(options.provider ? { provider: options.provider } : {}),
 		},
 		clientConfig: {
 			baseURL: options.baseUrl.replace(/\/+$/, ""),

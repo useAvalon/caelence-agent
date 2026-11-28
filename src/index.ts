@@ -116,6 +116,7 @@ export {
 	constructOpenRouterProvider,
 	createConstructAgent,
 	Offload,
+	type OpenRouterProviderRouting,
 	type StrandsBackedProvider,
 } from "./core/strands.ts";
 export { addUsage, formatUsage, parseTokenUsage, type TokenUsage } from "./core/usage.ts";

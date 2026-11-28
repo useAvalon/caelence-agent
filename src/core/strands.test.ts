@@ -75,6 +75,40 @@ describe("constructOpenRouterProvider", () => {
 		expect(body.reasoning).toEqual({ effort: "high", exclude: false });
 	});
 
+	it("sends the provider routing it was given, and none by default", async () => {
+		const bodies: Array<{ provider?: unknown }> = [];
+		const realFetch = globalThis.fetch;
+		globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+			if (typeof init?.body === "string") bodies.push(JSON.parse(init.body));
+			return new Response(JSON.stringify({ error: { message: "stop" } }), { status: 400 });
+		}) as unknown as typeof fetch;
+		try {
+			for (const provider of [
+				{ order: ["coreweave", "together"], allow_fallbacks: true },
+				undefined,
+			]) {
+				const model = constructOpenRouterProvider({
+					apiKey: "sk-test",
+					model: "deepseek/deepseek-v4.1-flash",
+					baseUrl: BASE_URL,
+					...(provider ? { provider } : {}),
+				});
+				for await (const _event of model.stream({
+					messages: [{ role: "user", content: "hi" }],
+				})) {
+					// drain
+				}
+			}
+		} finally {
+			globalThis.fetch = realFetch;
+		}
+		expect(bodies[0]?.provider).toEqual({
+			order: ["coreweave", "together"],
+			allow_fallbacks: true,
+		});
+		expect(bodies.at(-1)?.provider).toBeUndefined();
+	});
+
 	it("reports no usage before any request has completed", async () => {
 		const provider = constructOpenRouterProvider({
 			apiKey: "sk-test",
