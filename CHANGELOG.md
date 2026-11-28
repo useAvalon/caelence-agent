@@ -1,5 +1,11 @@
 # @useavalon/caelence-agent
 
+## 0.7.0
+
+### Minor Changes
+
+- [#64](https://github.com/useAvalon/caelence-agent/pull/64) [`4837364`](https://github.com/useAvalon/caelence-agent/commit/48373643a066da2ab379d3cf756f1b11bf6a0e3e) Thanks [@MadsHaerup](https://github.com/MadsHaerup)! - `constructOpenRouterProvider` takes a `provider` option, sent as OpenRouter's provider routing (`order`, `allow_fallbacks`, `only`, `ignore`, `sort`, …), so a host can keep a model on fast hosts of its choosing. `OpenRouterProviderRouting` is exported.
+
 ## 0.6.0
 
 ### Minor Changes
