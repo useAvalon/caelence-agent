@@ -93,6 +93,7 @@ export {
 	type TurnRequest,
 } from "./core/run-turn.ts";
 export {
+	compactionSummaries,
 	createFileSessionStore,
 	createMemorySessionStore,
 	estimateTokens,
@@ -102,6 +103,8 @@ export {
 	type Session,
 	type SessionMessage,
 	type SessionStore,
+	type SummarizerFn,
+	type SummarizerInput,
 	sessionToProviderMessages,
 	sessionTranscript,
 	titleFromUserMessage,
