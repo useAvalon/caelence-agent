@@ -24,6 +24,12 @@ export type SessionMessage =
 			summary: string;
 			coversFromSeq: number;
 			coversToSeq: number;
+			/**
+			 * The summary covers the whole conversation up to `coversToSeq`, earlier
+			 * summaries folded in, so it replaces every checkpoint before it in the
+			 * prompt. Checkpoints without it cover only their own span.
+			 */
+			rolling?: boolean;
 	  };
 
 export type ChatTranscriptLine =
@@ -54,9 +60,34 @@ export interface SummarizerInput {
 	messages: SessionMessage[];
 	coversFromSeq: number;
 	coversToSeq: number;
+	/**
+	 * The summary the model is given today (see {@link compactionSummaries}), to
+	 * fold into the new one so it covers the whole conversation. Absent before
+	 * the first compaction.
+	 */
+	previousSummary?: string;
 }
 
-export type SummarizerFn = (input: SummarizerInput) => Promise<string>;
+export interface SummarizerFn {
+	(input: SummarizerInput): Promise<string>;
+	/**
+	 * The summarizer folds `previousSummary` into what it returns, so its summary
+	 * can stand for the whole conversation (a `rolling` checkpoint). A summarizer
+	 * without it summarizes only the span it is given, and its checkpoints keep
+	 * the summaries before them.
+	 */
+	foldsPreviousSummary?: boolean;
+}
+
+/** The longest text a summarizer is given: the summary so far plus the new turns. */
+export const SUMMARY_INPUT_CHARS = 24_000;
+
+/** One message as a summarizer reads it, or null for what it never sees. */
+export function summaryLine(message: SessionMessage): string | null {
+	if (message.kind === "turn") return `${message.role}: ${message.content}`;
+	if (message.kind === "system") return `system: ${message.text}`;
+	return null;
+}
 
 export function estimateTokens(messages: SessionMessage[]): number {
 	let chars = 0;
@@ -145,20 +176,22 @@ export function sessionTranscript(session: Session): ChatTranscriptLine[] {
 	return lines;
 }
 
+/**
+ * The summaries the model is given, oldest first: from the last rolling
+ * checkpoint on (it already contains everything before it), or every
+ * checkpoint's summary when none is rolling. So a long chat carries one summary
+ * that is rewritten, not a list that grows with every compaction.
+ */
 export function compactionSummaries(session: Session): string[] {
-	return session.messages
-		.filter(
-			(m): m is Extract<SessionMessage, { kind: "compaction_checkpoint" }> =>
-				m.kind === "compaction_checkpoint",
-		)
-		.map((m) => m.summary);
-}
-
-function findLastCheckpointIndex(messages: SessionMessage[]): number {
-	for (let i = messages.length - 1; i >= 0; i--) {
-		if (messages[i]?.kind === "compaction_checkpoint") return i;
-	}
-	return -1;
+	const checkpoints = session.messages.filter(
+		(m): m is Extract<SessionMessage, { kind: "compaction_checkpoint" }> =>
+			m.kind === "compaction_checkpoint",
+	);
+	let from = 0;
+	checkpoints.forEach((checkpoint, i) => {
+		if (checkpoint.rolling) from = i;
+	});
+	return checkpoints.slice(from).map((m) => m.summary);
 }
 
 export interface SessionStore {
@@ -341,22 +374,55 @@ async function compactSession(
 ): Promise<Session> {
 	const threshold = contextWindowTokens * COMPACTION_THRESHOLD_RATIO;
 	if (liveContextTokens(session) < threshold) return session;
-	const lastCheckpointIndex = findLastCheckpointIndex(session.messages);
-	const coversFromSeq = lastCheckpointIndex + 1;
-	const coversToSeq = session.messages.length - 1;
+	// Start right after what is already summarized (not after the newest
+	// checkpoint's position: a checkpoint may cover less than everything before it).
+	const coversFromSeq = latestCompactionCover(session) + 1;
+	const previous = compactionSummaries(session).join("\n\n");
+	// Cover only what fits the summarizer's input, so nothing is marked as
+	// summarized that it never read; the rest waits for the next compaction.
+	let budget = SUMMARY_INPUT_CHARS - (previous ? previous.length + 64 : 0);
+	let coversToSeq = coversFromSeq - 1;
+	for (let seq = coversFromSeq; seq < session.messages.length; seq += 1) {
+		const message = session.messages[seq];
+		const line = message && message.kind !== "compaction_checkpoint" ? summaryLine(message) : null;
+		const cost = line === null ? 0 : line.length + 1;
+		if (cost > budget && coversToSeq >= coversFromSeq) break;
+		budget -= cost;
+		coversToSeq = seq;
+	}
 	if (coversFromSeq > coversToSeq) return session;
-	const span = session.messages.slice(coversFromSeq, coversToSeq + 1);
+	const span = session.messages
+		.slice(coversFromSeq, coversToSeq + 1)
+		.filter((message) => message.kind !== "compaction_checkpoint");
+	if (span.length === 0) return session;
 	let summary: string;
 	try {
-		summary = await summarize({ session, messages: span, coversFromSeq, coversToSeq });
+		summary = await summarize({
+			session,
+			messages: span,
+			coversFromSeq,
+			coversToSeq,
+			...(previous ? { previousSummary: previous } : {}),
+		});
 	} catch {
 		return session;
 	}
+	// No summary is a failed compaction: keep the session and its summaries as they are.
+	if (!summary.trim()) return session;
+	// Rolling when it stands for everything so far: the first summary always
+	// does; a later one only when the summarizer folded the previous one in.
+	const rolling = !previous || summarize.foldsPreviousSummary === true;
 	return save({
 		...session,
 		messages: [
 			...session.messages,
-			{ kind: "compaction_checkpoint", summary, coversFromSeq, coversToSeq },
+			{
+				kind: "compaction_checkpoint",
+				summary: summary.trim(),
+				coversFromSeq,
+				coversToSeq,
+				...(rolling ? { rolling: true } : {}),
+			},
 		],
 	});
 }

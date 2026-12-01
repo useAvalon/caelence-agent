@@ -22,13 +22,14 @@ import { modePrompt } from "./mode.ts";
 import {
 	compactionSummaries,
 	DEFAULT_CONTEXT_WINDOW_TOKENS,
-	isModelContextMessage,
 	replaceUserTurn,
 	type Session,
 	type SessionMessage,
 	type SessionStore,
+	SUMMARY_INPUT_CHARS,
 	type SummarizerFn,
 	sessionToProviderMessages,
+	summaryLine,
 	titleFromUserMessage,
 } from "./session.ts";
 import type { AgentTool, ConstructAgent, ConstructedAgent } from "./strands.ts";
@@ -697,27 +698,36 @@ export function buildSystemPrompt(input: {
 	return parts.join("\n\n");
 }
 
+/** What the default summarizer is told; a rolling summary keeps what still holds. */
+export const SUMMARIZER_PROMPT =
+	"Summarize this conversation in a few short paragraphs. Keep facts, decisions, preferences the person stated, and anything still open; drop what was settled and no longer matters. No preamble.";
+export const ROLLING_SUMMARIZER_PROMPT =
+	"You keep one running summary of a conversation. Rewrite the summary so far to also cover the new turns, in a few short paragraphs. Keep facts, decisions, preferences the person stated, and anything still open; when a later turn changes something, keep the later version. No preamble.";
+
 export function defaultSummarizer(provider: MainModelProvider): SummarizerFn {
-	return async ({ messages }) => {
-		const text = messages
-			.filter(isModelContextMessage)
-			.map((m) => {
-				if (m.kind === "turn") return `${m.role}: ${m.content}`;
-				if (m.kind === "system") return `system: ${m.text}`;
-				return `summary: ${m.summary}`;
-			})
-			.join("\n")
-			.slice(0, 24_000);
+	const summarize: SummarizerFn = async ({ messages, previousSummary }) => {
+		const turns = messages
+			.map(summaryLine)
+			.filter((line): line is string => line !== null)
+			.join("\n");
+		// The store sends only what fits (see compactSession); the cut is a backstop.
+		const text = (
+			previousSummary ? `## Summary so far\n${previousSummary}\n\n## New turns\n${turns}` : turns
+		).slice(0, SUMMARY_INPUT_CHARS);
 		let out = "";
 		for await (const event of provider.stream({
-			system:
-				"Summarize this conversation span in a few short paragraphs. Keep facts. No preamble.",
+			system: previousSummary ? ROLLING_SUMMARIZER_PROMPT : SUMMARIZER_PROMPT,
 			messages: [{ role: "user", content: text }],
 			maxTokens: 800,
 		})) {
 			if (event.type === "text_delta") out += event.text;
 			if (event.type === "error") throw new Error(event.message);
 		}
-		return out.trim() || "Earlier turns were compacted.";
+		const summary = out.trim();
+		// An empty answer must not stand in for the conversation: fail the compaction.
+		if (!summary) throw new Error("the summarizer returned no text");
+		return summary;
 	};
+	summarize.foldsPreviousSummary = true;
+	return summarize;
 }
